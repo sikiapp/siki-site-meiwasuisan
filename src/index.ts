@@ -13,7 +13,7 @@
 // delete password (delkey, 4-12 ASCII alphanumerics).
 
 import type {
-  BoardInfo, BoardRef, FetchResult, MultipartPart, Post, PostContext, PostDraft, PostResult,
+  BoardInfo, BoardMenuCategory, BoardRef, FetchResult, MultipartPart, Post, PostContext, PostDraft, PostResult,
   SiteContext, SitePlugin, SiteRef, ThreadDraft, ThreadFetchOptions, ThreadPage, ThreadRef, ThreadRow,
 } from '@romtenma/siki-site-plugin-sdk'
 
@@ -37,6 +37,7 @@ const boardOk = (ref: { host: string, board: string }) =>
 
 const threadOk = (ref: ThreadRef) => boardOk(ref) && KEY_RE.test(ref.threadkey)
 
+export const SITE_ORIGIN = 'https://www.meiwasuisan.com'
 export const originOf = (host: string) => `https://${host.toLowerCase()}`
 export const boardUrl = (host: string, board: string) => `${originOf(host)}/${board}/`
 export const settingUrl = (host: string, board: string) => `${originOf(host)}/${board}/SETTING.TXT`
@@ -393,6 +394,48 @@ function validateDeletePassword(raw: string | undefined): string | PostResult {
   return delkey
 }
 
+const SKIP_CATEGORIES = new Set(['新着ダイジェスト', '掲示板カテゴリー', 'サイトについて', '明和水産'])
+
+/** Extracts categorized board links from www.meiwasuisan.com's top page HTML. */
+export function parseBoardMenu(html: string): BoardMenuCategory[] {
+  const categories: BoardMenuCategory[] = []
+  const byCategory = new Map<string, BoardMenuCategory>()
+  const seen = new Set<string>()
+  let current = '明和水産'
+
+  const tokenRe = /<(h[1-6]|dt|b)\b[^>]*>([\s\S]*?)<\/\1>|<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
+  for (let m = tokenRe.exec(html); m; m = tokenRe.exec(html)) {
+    if (m[1]) {
+      if (/<a\b/i.test(m[2])) continue
+      const label = plainText(m[2])
+      if (label && !SKIP_CATEGORIES.has(label)) current = label
+      continue
+    }
+    const href = decodeEntities(m[3]).trim()
+    let parsed: URL
+    try { parsed = new URL(href, `${SITE_ORIGIN}/`) } catch { continue }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue
+    const host = parsed.hostname.toLowerCase()
+    const bm = parsed.pathname.match(/^\/([A-Za-z0-9_]{1,64})\/?$/)
+    if (!bm) continue
+    const board = bm[1]
+    if (!boardOk({ host, board })) continue
+    const url = boardUrl(host, board)
+    if (seen.has(url)) continue
+    seen.add(url)
+    const title = plainText(m[4]).replace(/^[>＞・\s]+/, '').trim()
+    if (!title) continue
+    let group = byCategory.get(current)
+    if (!group) {
+      group = { category: current, boards: [] }
+      byCategory.set(current, group)
+      categories.push(group)
+    }
+    group.boards.push({ title, url })
+  }
+  return categories
+}
+
 const plugin: SitePlugin = {
   resolveUrl(url: URL): SiteRef | null {
     const host = url.hostname.toLowerCase()
@@ -431,6 +474,12 @@ const plugin: SitePlugin = {
   buildUrl(ref: SiteRef): string {
     if (ref.type === 'board') return boardUrl(ref.host, ref.board)
     return threadUrl(ref.host, ref.board, ref.threadkey, ref.res)
+  },
+
+  async getBoards(ctx: SiteContext): Promise<BoardMenuCategory[]> {
+    const res = await ctx.fetch(`${SITE_ORIGIN}/`, { encoding: 'auto' })
+    if (res.status !== 200) throw new Error(`HTTP ${res.status}`)
+    return parseBoardMenu(res.text)
   },
 
   async getBoardInfo(ref: BoardRef, ctx: SiteContext): Promise<BoardInfo> {

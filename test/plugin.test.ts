@@ -6,7 +6,7 @@ import { sitePluginErrorCode } from '@romtenma/siki-site-plugin-sdk'
 import {
   createTestContext, readManifest, runCreateThread, runReply, runResolveUrl, runThread, runThreadList,
 } from '@romtenma/siki-site-plugin-sdk/testing'
-import plugin, { formatBody, parsePostResponse, parseSubjectTxt, parseThreadPage } from '../src/index'
+import plugin, { boardUrl, formatBody, parseBoardMenu, parsePostResponse, parseSubjectTxt, parseThreadPage, SITE_ORIGIN } from '../src/index'
 
 const ROOT = resolve(__dirname, '..')
 const DOMAINS = ['meiwasuisan.com']
@@ -309,4 +309,26 @@ test('parsePostResponse handles error, confirm and redirect responses', () => {
   assert.deepEqual(conf, { status: 'confirm', message: '確認してください' })
 
   assert.equal(formatBody('<br>こんにちは<br clear="all">', `https://${HOST}`), 'こんにちは')
+})
+
+test('getBoards extracts categorized board links from the top page', async () => {
+  const newsUrl = boardUrl(HOST, 'news')
+  const gameUrl = boardUrl('bbs156.meiwasuisan.com', 'gamechar')
+  const html = [
+    '<h2>掲示板カテゴリー</h2>',
+    '<h3>ニュース</h3>',
+    `<a href="${newsUrl}">&gt; ニュース速報</a>`,
+    `<a href="${newsUrl}1797250000/">スレッドリンクは除外</a>`,
+    '<h3>ゲーム</h3>',
+    `<a href="${gameUrl}">&gt; ゲームキャラ</a>`,
+    `<a href="${newsUrl}">重複は除外</a>`,
+  ].join('\n')
+  assert.deepEqual(parseBoardMenu(html), [
+    { category: 'ニュース', boards: [{ title: 'ニュース速報', url: newsUrl }] },
+    { category: 'ゲーム', boards: [{ title: 'ゲームキャラ', url: gameUrl }] },
+  ])
+  const ctx = createTestContext({ domains: DOMAINS, routes: { [`${SITE_ORIGIN}/`]: html } })
+  const menu = await plugin.getBoards!(ctx)
+  assert.equal(menu.length, 2)
+  assert.deepEqual(menu[0].boards, [{ title: 'ニュース速報', url: newsUrl }])
 })
